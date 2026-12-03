@@ -3,56 +3,47 @@ name: Build DroidType APK
 
 on:
   workflow_dispatch:
-    inputs:
-      release_tag:
-        description: "GitHub Release tag"
-        required: true
-        default: "android"
-        type: string
-
   push:
     branches:
       - main
       - master
-    paths:
-      - "app/**"
-      - "*.gradle.kts"
-      - "gradle.properties"
-      - ".github/workflows/android.yml"
-      - "package.json"
-      - "scripts/**"
 
 permissions:
   contents: write
 
+concurrency:
+  group: droidtype-release
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build DroidType Android APK
+    name: Compile and Publish APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+      - name: Checkout DroidType
+        uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v5
+      - name: Install Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      # FIX: use Android setup v4, not v3
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          packages: ''
 
-      - name: Install Android SDK packages
+      - name: Install Android packages
         run: |
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Setup Gradle 8.9
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
@@ -75,82 +66,36 @@ jobs:
             node_modules/remixicon/fonts/remixicon.css \
             app/src/main/assets/fonts/remixicon-map.txt
 
-      - name: Fix missing Intent import
+      - name: Build Android APK
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
+          gradle --no-daemon clean assembleDebug
 
-          path = Path(
-              "app/src/main/java/com/droidtype/keyboard/DroidTypeImeService.kt"
-          )
-
-          if not path.exists():
-              raise SystemExit(f"Missing file: {path}")
-
-          source = path.read_text(encoding="utf-8")
-
-          if (
-              "import android.content.Intent" not in source
-              and "import android.content.*" not in source
-          ):
-              lines = source.splitlines()
-
-              index = next(
-                  (i for i, line in enumerate(lines)
-                   if line.startswith("package ")),
-                  None
-              )
-
-              if index is None:
-                  raise SystemExit("Kotlin package declaration missing")
-
-              lines.insert(index + 1, "")
-              lines.insert(index + 2, "import android.content.Intent")
-
-              path.write_text(
-                  "\n".join(lines) + "\n",
-                  encoding="utf-8"
-              )
-
-              print("Intent import fixed!")
-          else:
-              print("Intent import already exists.")
-
-          PY
-
-      - name: Build DroidType APK
+      - name: Rename APK to app.apk
         run: |
-          gradle --no-daemon --stacktrace clean assembleDebug
-
-      - name: Verify APK
-        run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-
-          if [ ! -s "$APK" ]; then
-            echo "ERROR: APK was not generated!"
-            exit 1
-          fi
-
           mkdir -p release
-          cp "$APK" release/droidtype.apk
 
-          echo "APK successfully compiled!"
-          ls -lh release/droidtype.apk
-          sha256sum release/droidtype.apk
+          cp app/build/outputs/apk/debug/app-debug.apk \
+             release/app.apk
 
-      - name: Upload APK Artifact
+          test -s release/app.apk
+
+          echo "APK READY:"
+          ls -lh release/app.apk
+
+          sha256sum release/app.apk
+
+      - name: Upload APK to GitHub Actions
         uses: actions/upload-artifact@v4
         with:
-          name: droidtype-apk
-          path: release/droidtype.apk
-          if-no-files-found: error
+          name: app-apk
+          path: release/app.apk
           retention-days: 30
 
-      - name: Publish APK to GitHub Releases
-        if: github.event_name == 'workflow_dispatch'
-        uses: softprops/action-gh-release@v2
+      - name: Publish app.apk to GitHub Releases
+        uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ inputs.release_tag || 'android' }}
+          tag_name: android
+          target_commitish: ${{ github.sha }}
           name: DroidType Android
           body: |
             # DroidType Android
@@ -159,9 +104,9 @@ jobs:
 
             ## Download
 
-            Download droidtype.apk and install it
-            on your Android device.
-          files: release/droidtype.apk
+            Download app.apk below to install DroidType.
+
+          files: release/app.apk
           overwrite_files: true
           fail_on_unmatched_files: true
           draft: false
