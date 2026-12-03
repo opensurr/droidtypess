@@ -1,13 +1,15 @@
+
 name: Build DroidType APK
 
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to publish the APK to"
+        description: "GitHub Release tag"
         required: true
         default: "android"
         type: string
+
   push:
     branches:
       - main
@@ -30,56 +32,113 @@ jobs:
     timeout-minutes: 40
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v5
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v4
+      - name: Setup Java 17
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # FIX: use Android setup v4, not v3
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
 
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses || true
-          sdkmanager "platform-tools"
-          sdkmanager "platforms;android-35"
-          sdkmanager "build-tools;35.0.0"
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.9
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      - name: Set up Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install Remix Icons assets
+      - name: Install Remix Icons
         run: |
           npm install --no-save --no-package-lock remixicon@4.6.0
+
           mkdir -p app/src/main/assets/fonts
-          cp node_modules/remixicon/fonts/remixicon.ttf app/src/main/assets/fonts/remixicon.ttf
+
+          cp node_modules/remixicon/fonts/remixicon.ttf \
+            app/src/main/assets/fonts/remixicon.ttf
+
           python3 scripts/build_remix_map.py \
             node_modules/remixicon/fonts/remixicon.css \
             app/src/main/assets/fonts/remixicon-map.txt
 
-      - name: Build debug APK
-        run: gradle --no-daemon --stacktrace clean assembleDebug
+      - name: Fix missing Intent import
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path(
+              "app/src/main/java/com/droidtype/keyboard/DroidTypeImeService.kt"
+          )
+
+          if not path.exists():
+              raise SystemExit(f"Missing file: {path}")
+
+          source = path.read_text(encoding="utf-8")
+
+          if (
+              "import android.content.Intent" not in source
+              and "import android.content.*" not in source
+          ):
+              lines = source.splitlines()
+
+              index = next(
+                  (i for i, line in enumerate(lines)
+                   if line.startswith("package ")),
+                  None
+              )
+
+              if index is None:
+                  raise SystemExit("Kotlin package declaration missing")
+
+              lines.insert(index + 1, "")
+              lines.insert(index + 2, "import android.content.Intent")
+
+              path.write_text(
+                  "\n".join(lines) + "\n",
+                  encoding="utf-8"
+              )
+
+              print("Intent import fixed!")
+          else:
+              print("Intent import already exists.")
+
+          PY
+
+      - name: Build DroidType APK
+        run: |
+          gradle --no-daemon --stacktrace clean assembleDebug
 
       - name: Verify APK
         run: |
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          mkdir -p release
-          cp app/build/outputs/apk/debug/app-debug.apk release/droidtype.apk
-          sha256sum release/droidtype.apk
-          ls -lh release/droidtype.apk
+          APK="app/build/outputs/apk/debug/app-debug.apk"
 
-      - name: Upload Actions artifact
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not generated!"
+            exit 1
+          fi
+
+          mkdir -p release
+          cp "$APK" release/droidtype.apk
+
+          echo "APK successfully compiled!"
+          ls -lh release/droidtype.apk
+          sha256sum release/droidtype.apk
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: droidtype-apk
@@ -87,18 +146,21 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish APK to GitHub Release
+      - name: Publish APK to GitHub Releases
         if: github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.release_tag || 'android' }}
           name: DroidType Android
           body: |
-            ## DroidType Android
+            # DroidType Android
 
-            A customizable Android keyboard with a familiar QWERTY layout.
+            Customizable Android keyboard.
 
-            Download **droidtype.apk** below and install it on your Android device.
+            ## Download
+
+            Download droidtype.apk and install it
+            on your Android device.
           files: release/droidtype.apk
           overwrite_files: true
           fail_on_unmatched_files: true
